@@ -21,6 +21,7 @@
  *   anthropic — Claude Pro/Max via the OAuth token in ~/.claude/.credentials.json
  *   openai    — ChatGPT Plus/Pro via the Codex CLI login in ~/.codex/auth.json
  *   opencode  — OpenCode Go/Plus via the Console account login (`/connect`)
+ *   minimax   — MiniMax M Plan via the M Plan API key in opencode's auth store
  *
  * When a provider's public status page reports an incident, a colored `!`
  * marker appears next to its prefix (red = major/critical, amber = minor,
@@ -70,7 +71,7 @@ type UsageWindow = {
   resetsAt: number
 }
 
-type ProviderId = "anthropic" | "openai" | "opencode"
+type ProviderId = "anthropic" | "openai" | "opencode" | "minimax"
 
 type ProviderConfig = {
   enabled: boolean
@@ -553,7 +554,83 @@ const opencodeProvider: Provider = {
   },
 }
 
-const providers: Provider[] = [anthropicProvider, openaiProvider, opencodeProvider]
+/** The MiniMax API key from opencode's credential store (v2 SQLite, with the
+ *  legacy auth store as fallback). Read-only. */
+async function minimaxKey(): Promise<string | null> {
+  try {
+    const db = new Database(join(stateDir(), "opencode.db"), { readonly: true })
+    try {
+      const row = db
+        .query<{ value?: string }>(
+          "select value from credential where integration_id = 'minimax' and (active = 1 or active is null) order by time_updated desc limit 1",
+        )
+        .get()
+      if (row?.value) {
+        const key = (JSON.parse(row.value) as { key?: string }).key
+        if (key) return key
+      }
+    } finally {
+      db.close()
+    }
+  } catch {
+    // fall through to the legacy auth store
+  }
+  return (await opencodeAuth("minimax"))?.key ?? null
+}
+
+/** MiniMax M Plan — the plan quota behind the console's Plan Usage page. Reads
+ *  the M Plan API key and calls the documented `token_plan/remains_percent`
+ *  endpoint. Percentages arrive as strings ("8%"); a window with status 3 (no
+ *  limit) is left out. A pay-as-you-go key is rejected, so the provider hides. */
+const minimaxProvider: Provider = {
+  id: "minimax",
+  short: "mmx",
+  async hasCredentials() {
+    return (await minimaxKey()) !== null
+  },
+  async fetchUsage() {
+    const key = await minimaxKey()
+    if (!key) return null
+
+    const data = (await fetchJson("https://api.minimax.io/backend/account/token_plan/remains_percent", {
+      authorization: `Bearer ${key}`,
+      accept: "application/json",
+    })) as {
+      model_remains?: Array<{
+        model_name?: string
+        current_interval_used_percent?: string
+        current_interval_status?: number
+        end_time?: number
+        current_weekly_used_percent?: string
+        current_weekly_status?: number
+        weekly_end_time?: number
+      }> | null
+      base_resp?: { status_code?: number }
+    } | null
+    // Only status_code 0 is a quota answer; other keys get 1016/1003.
+    if (data?.base_resp?.status_code !== 0) return null
+    const plan = data.model_remains?.find((m) => m.model_name === "general")
+    if (!plan) return null
+
+    const windows: UsageWindow[] = []
+    const add = (
+      category: WindowCategory,
+      usedPercent: string | undefined,
+      status: number | undefined,
+      endTime: number | undefined,
+    ) => {
+      const percent = Number.parseFloat(String(usedPercent))
+      if (status === 3) return // no limit on this window
+      if (!Number.isFinite(percent) || typeof endTime !== "number" || !Number.isFinite(endTime)) return
+      windows.push({ category, label: category, percent, resetsAt: endTime })
+    }
+    add("5h", plan.current_interval_used_percent, plan.current_interval_status, plan.end_time)
+    add("7d", plan.current_weekly_used_percent, plan.current_weekly_status, plan.weekly_end_time)
+    return windows.length > 0 ? windows : null
+  },
+}
+
+const providers: Provider[] = [anthropicProvider, openaiProvider, opencodeProvider, minimaxProvider]
 
 // ---------------------------------------------------------------------------
 // Config
@@ -587,6 +664,11 @@ show_5h = true        # rolling 5-hour window
 show_7d = true        # UTC calendar week
 show_month = true     # paid billing period
 
+[minimax]
+enabled = true        # MiniMax M Plan via the M Plan API key in opencode's auth store
+show_5h = true        # rolling 5-hour window
+show_7d = true        # weekly window
+
 [otel]
 enabled = false       # export usage windows as OTLP/HTTP (protobuf) gauges
 # endpoint = "http://localhost:4318/v1/metrics"  # full metrics URL
@@ -609,6 +691,7 @@ function defaultConfig(): UsageBarConfig {
       anthropic: { enabled: true, show: show() },
       openai: { enabled: false, show: show() },
       opencode: { enabled: true, show: show({ "7d": true, month: true }) },
+      minimax: { enabled: true, show: show({ "7d": true }) },
     },
   }
 }
@@ -648,7 +731,7 @@ function parseConfig(raw: string): UsageBarConfig {
   if (typeof rawWidth === "number" && Number.isFinite(rawWidth) && rawWidth >= 1)
     cfg.barWidth = Math.min(40, Math.floor(rawWidth))
 
-  for (const id of ["anthropic", "openai", "opencode"] as ProviderId[]) {
+  for (const id of ["anthropic", "openai", "opencode", "minimax"] as ProviderId[]) {
     const t = asTable(root[id])
     const p = cfg.providers[id]
     p.enabled = bool(t["enabled"], p.enabled)

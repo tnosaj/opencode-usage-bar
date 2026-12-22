@@ -9,8 +9,9 @@ resets. By default the gauge sits in the prompt footer row, next to the
 location and the context/cost readouts — compact by default, expanding to
 every enabled window when there is room — and a full-detail strip is
 right-aligned on the bottom row of the interface. Either surface can be
-disabled with `placement`. Supports **OpenCode Go/Plus**, **Claude Pro/Max**
-and **ChatGPT Plus/Pro (Codex)** — each optional, each with per-window toggles.
+disabled with `placement`. Supports **OpenCode Go/Plus**, **Claude Pro/Max**,
+**ChatGPT Plus/Pro (Codex)** and **MiniMax M Plan** — each optional, each with
+per-window toggles.
 
 ```
 ┌─ opencode session ──────────────────────────────────────────┐
@@ -60,7 +61,7 @@ When a provider's public status page reports an active incident, a colored
 - In the prompt footer the gauge shows the most constrained window per provider
   and expands to the full list when the host reports room for details;
   `placement = "footer"` (or `"app"`) disables the other surface.
-- Provider prefixes (`cld`/`oai`/`ocg`) appear only when two or more providers
+- Provider prefixes (`cld`/`oai`/`ocg`/`mmx`) appear only when two or more providers
   are visible; window labels (`5h`/`7d`/…) appear only when a provider shows
   two or more windows.
 
@@ -166,6 +167,11 @@ show_5h = true        # rolling 5-hour window
 show_7d = true        # UTC calendar week
 show_month = true     # paid billing period
 
+[minimax]
+enabled = true        # MiniMax M Plan via the M Plan API key in opencode's auth store
+show_5h = true        # rolling 5-hour window
+show_7d = true        # weekly window
+
 [otel]
 enabled = false       # export usage windows as OTLP/HTTP (protobuf) gauges
 # endpoint = "http://localhost:4318/v1/metrics"  # full metrics URL
@@ -176,6 +182,10 @@ To enable the OpenCode Go/Plus provider, connect your Console account once —
 `/connect` in the TUI, then **OpenCode Console → OpenCode Console account**.
 The plugin reads that OAuth credential (refresh tokens are never touched) and
 calls the same `/api/go/status` endpoint the Console `Go` page uses.
+
+The MiniMax row needs an **M Plan API key** stored in opencode
+(`opencode auth login minimax`). A pay-as-you-go key is rejected by the usage
+endpoint, so the row stays hidden.
 
 
 ### `[otel]`
@@ -203,6 +213,7 @@ Export errors are silent. Values only update while opencode is running.
 | `anthropic` | Claude Code's `~/.claude/.credentials.json` → opencode's auth store | `api.anthropic.com/api/oauth/usage` | `status.anthropic.com` | 5h session, 7d all-models, 7d per-model |
 | `openai` | Codex CLI's `~/.codex/auth.json` → opencode's auth store | `chatgpt.com/backend-api/wham/usage` | `status.openai.com` | 5h session, 7d weekly |
 | `opencode` | opencode's Console account login (`/connect`); v2 credential store → legacy auth store | `opencode.ai/console/api/go/status` | — | 5h rolling, UTC week, paid period |
+| `minimax` | opencode's auth store (`minimax` entry, M Plan API key); v2 credential store → legacy auth store | `api.minimax.io/backend/account/token_plan/remains_percent` | — | 5h, weekly |
 
 If you log in through opencode itself (`opencode auth login` / `/connect`),
 everything works with zero extra setup — the plugin falls back to opencode's
